@@ -86,6 +86,33 @@ Use:
 - `scripts/prepare_dataset.py`
 - `scripts/prepare_training.py`
 
+### Starting from a HuggingFace dataset
+
+`scripts/prepare_hf_dataset.py` ingests a HuggingFace parquet audio dataset
+directly, skipping the Polly-specific `transcribe`/`filter`/`cluster` stages
+(those need `mlx-whisper`, which is Apple-Silicon only). It downloads the
+shards, decodes the audio, resamples to 24 kHz mono PCM_16, and writes
+`dataset/speakers.jsonl` — the input `prepare_dataset.py format` expects.
+
+```bash
+uv sync --extra dataset
+uv run python scripts/prepare_hf_dataset.py extract --limit 20   # smoke test
+uv run python scripts/prepare_hf_dataset.py extract              # full run
+uv run --extra whisper python scripts/prepare_hf_dataset.py transcribe
+uv run python scripts/prepare_hf_dataset.py build
+uv run python scripts/prepare_dataset.py format
+```
+
+Because the WAVs already land at 24 kHz in `dataset/audio/<speaker>/`,
+`format` skips its ffmpeg pass and only runs G2P.
+
+The `transcribe` step re-runs Whisper locally with an `initial_prompt` seeded
+with the source's proper nouns. It is optional but strongly recommended: many
+public Indonesian TTS datasets ship Whisper transcripts with systematic
+errors, and unlike ASR training, wrong text poisons TTS directly — the model
+learns the wrong text-to-sound mapping. Pass `--use-original-text` to `build`
+to keep the shipped transcripts anyway.
+
 ## 3) Prepare Base Weights
 
 Convert Kokoro HuggingFace weights into StyleTTS2-compatible checkpoint format:

@@ -27,6 +27,18 @@ dependencies = [
     "transformers"
 ]
 
+[project.optional-dependencies]
+# Ingesting HuggingFace parquet audio datasets (scripts/prepare_hf_dataset.py)
+dataset = [
+    "pyarrow",
+    "soxr",
+    "tqdm",
+]
+# Local re-transcription of dataset audio
+whisper = [
+    "faster-whisper",
+]
+
 [project.scripts]
 kokoro = "kokoro.__main__:main"
 
