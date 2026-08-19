@@ -34,6 +34,11 @@ Go to `docs/TROUBLESHOOTING.md`.
 
 See `docs/ARCHITECTURE.md`.
 
+### I am moving the run onto an NVIDIA GB10 / Ascent GX10
+
+See `docs/GX10_SETUP.md`. That platform is aarch64 and needs CUDA 12.8+, so
+this repo's lockfile does not apply there.
+
 ## Status
 
 The pipeline structure is inherited working from the German recipe:
