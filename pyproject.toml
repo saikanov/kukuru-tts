@@ -31,6 +31,7 @@ dependencies = [
 # Ingesting HuggingFace parquet audio datasets (scripts/prepare_hf_dataset.py)
 dataset = [
     "pyarrow",
+    "requests",
     "soxr",
     "tqdm",
 ]

@@ -20,8 +20,12 @@ Usage:
     # Smoke test on 20 clips first
     uv run --extra dataset python scripts/prepare_hf_dataset.py extract --limit 20
 
-    # Step 2 (recommended): re-transcribe locally, resumable
+    # Step 2 (recommended): re-transcribe. Either locally...
     uv run --extra dataset --extra whisper python scripts/prepare_hf_dataset.py transcribe
+
+    # ...or against a remote OpenAI-compatible Whisper server
+    uv run --extra dataset python scripts/prepare_hf_dataset.py transcribe-api \\
+        --url http://your-server:8000/v1 --concurrency 8
 
     # Step 3: filter and write speakers.jsonl
     uv run --extra dataset python scripts/prepare_hf_dataset.py build
@@ -33,8 +37,12 @@ Usage:
 import argparse
 import io
 import json
+import os
 import re
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from tqdm import tqdm
@@ -66,6 +74,13 @@ MIN_WORDS = 3
 # ── Whisper ──────────────────────────────────────────────────────────────────
 
 WHISPER_MODEL = "large-v3"
+
+# Remote OpenAI-compatible transcription endpoint (POST {url}/audio/transcriptions)
+WHISPER_API_URL = os.environ.get("KUKURU_WHISPER_URL", "")
+WHISPER_API_MODEL = os.environ.get("KUKURU_WHISPER_MODEL", "whisper-1")
+WHISPER_API_KEY = os.environ.get("KUKURU_WHISPER_KEY") or os.environ.get(
+    "OPENAI_API_KEY", ""
+)
 
 # Proper nouns from the source audiobook. Without these Whisper mangles them
 # the same way the shipped transcripts do.
@@ -264,6 +279,128 @@ def cmd_transcribe(model_size: str, device: str, compute_type: str, prompt: str)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Step 2b: Re-transcribe via a remote OpenAI-compatible endpoint
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _post_transcription(session, endpoint, headers, model, prompt, path, timeout):
+    """One transcription request. Returns (text, avg_logprob, no_speech_prob)."""
+    # verbose_json carries per-segment confidences, which `build --min-logprob`
+    # uses to drop bad clips. Servers that only implement plain json still work;
+    # we fall back and let those clips through on confidence.
+    for response_format in ("verbose_json", "json"):
+        data = {"model": model, "language": "id", "response_format": response_format}
+        if prompt:
+            data["prompt"] = prompt
+
+        with open(path, "rb") as fh:
+            files = {"file": (Path(path).name, fh, "audio/wav")}
+            r = session.post(
+                endpoint, files=files, data=data, headers=headers, timeout=timeout
+            )
+
+        if r.status_code == 400 and response_format == "verbose_json":
+            continue  # server rejects verbose_json — retry as plain json
+        r.raise_for_status()
+
+        payload = r.json()
+        text = (payload.get("text") or "").strip()
+        segments = payload.get("segments") or []
+
+        logprobs = [s["avg_logprob"] for s in segments if "avg_logprob" in s]
+        nospeech = [s["no_speech_prob"] for s in segments if "no_speech_prob" in s]
+        # No confidences reported -> 0.0 passes any sane --min-logprob threshold
+        # rather than silently discarding the whole dataset.
+        avg_logprob = sum(logprobs) / len(logprobs) if logprobs else 0.0
+        no_speech = sum(nospeech) / len(nospeech) if nospeech else 0.0
+        return text, round(avg_logprob, 4), round(no_speech, 4)
+
+    raise RuntimeError("server rejected both verbose_json and json")
+
+
+def cmd_transcribe_api(url, model, api_key, prompt, concurrency, timeout, retries):
+    """Re-transcribe extracted WAVs against a remote Whisper server. Resumable."""
+    import requests
+
+    if not url:
+        print("ERROR: no endpoint. Pass --url or set KUKURU_WHISPER_URL.")
+        print("  e.g. --url http://your-server:8000/v1")
+        sys.exit(1)
+
+    if not EXTRACT_FILE.exists():
+        print(f"No {EXTRACT_FILE} found. Run: extract first.")
+        sys.exit(1)
+
+    endpoint = url.rstrip("/")
+    if not endpoint.endswith("/audio/transcriptions"):
+        endpoint += "/audio/transcriptions"
+
+    entries = [json.loads(l) for l in open(EXTRACT_FILE)]
+
+    done = set()
+    if RETRANSCRIBE_FILE.exists():
+        with open(RETRANSCRIBE_FILE) as f:
+            for line in f:
+                done.add(json.loads(line)["hash"])
+
+    pending = [e for e in entries if e["hash"] not in done]
+    print(f"Endpoint: {endpoint}  (model={model}, concurrency={concurrency})")
+    print(f"Total: {len(entries):,}  Done: {len(done):,}  Pending: {len(pending):,}")
+    if not pending:
+        print("Nothing to do.")
+        return
+
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    session = requests.Session()
+    write_lock = threading.Lock()
+    counters = {"ok": 0, "errors": 0}
+
+    out = open(RETRANSCRIBE_FILE, "a")
+    bar = tqdm(total=len(pending), unit="clip", desc="Transcribing")
+
+    def work(entry):
+        last = None
+        for attempt in range(retries):
+            try:
+                text, logprob, nospeech = _post_transcription(
+                    session, endpoint, headers, model, prompt, entry["path"], timeout
+                )
+                record = {
+                    "hash": entry["hash"],
+                    "text": text,
+                    "avg_logprob": logprob,
+                    "no_speech_prob": nospeech,
+                }
+                with write_lock:
+                    out.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    out.flush()
+                    counters["ok"] += 1
+                    bar.update(1)
+                return
+            except Exception as e:
+                last = e
+                time.sleep(min(2**attempt, 10))
+
+        with write_lock:
+            counters["errors"] += 1
+            bar.update(1)
+            tqdm.write(f"ERROR {entry['hash']}: {last}")
+
+    try:
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            list(pool.map(work, pending))
+    finally:
+        bar.close()
+        out.close()
+
+    print(f"\nDone. OK: {counters['ok']:,}  Errors: {counters['errors']:,}")
+    print(f"  -> {RETRANSCRIBE_FILE}")
+    if counters["errors"]:
+        print("  Re-run this command to retry the failed clips (it is resumable).")
+    print("\nNext: build")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Step 3: Build speakers.jsonl
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -421,6 +558,36 @@ def main():
         "--prompt", default=WHISPER_PROMPT, help="initial_prompt for proper nouns"
     )
 
+    p_api = subparsers.add_parser(
+        "transcribe-api",
+        help="Re-transcribe via a remote OpenAI-compatible Whisper server",
+    )
+    p_api.add_argument(
+        "--url",
+        default=WHISPER_API_URL,
+        help="Base URL, e.g. http://host:8000/v1 (env: KUKURU_WHISPER_URL)",
+    )
+    p_api.add_argument(
+        "--model", default=WHISPER_API_MODEL, help="env: KUKURU_WHISPER_MODEL"
+    )
+    p_api.add_argument(
+        "--api-key",
+        default=WHISPER_API_KEY,
+        help="Bearer token if the server needs one (env: KUKURU_WHISPER_KEY)",
+    )
+    p_api.add_argument(
+        "--prompt", default=WHISPER_PROMPT, help="initial_prompt for proper nouns"
+    )
+    p_api.add_argument(
+        "--concurrency", type=int, default=4, help="Parallel requests in flight"
+    )
+    p_api.add_argument(
+        "--timeout", type=float, default=180.0, help="Per-request timeout (seconds)"
+    )
+    p_api.add_argument(
+        "--retries", type=int, default=3, help="Attempts per clip before giving up"
+    )
+
     p_build = subparsers.add_parser(
         "build", help="Filter and write dataset/speakers.jsonl"
     )
@@ -444,6 +611,16 @@ def main():
         cmd_extract(args.speaker, args.limit, args.repo)
     elif args.command == "transcribe":
         cmd_transcribe(args.model, args.device, args.compute_type, args.prompt)
+    elif args.command == "transcribe-api":
+        cmd_transcribe_api(
+            args.url,
+            args.model,
+            args.api_key,
+            args.prompt,
+            args.concurrency,
+            args.timeout,
+            args.retries,
+        )
     elif args.command == "build":
         cmd_build(
             args.use_original_text,

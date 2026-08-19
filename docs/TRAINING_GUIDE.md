@@ -103,6 +103,23 @@ uv run python scripts/prepare_hf_dataset.py build
 uv run python scripts/prepare_dataset.py format
 ```
 
+If Whisper runs on a server instead of locally, use `transcribe-api` against
+any OpenAI-compatible `/audio/transcriptions` endpoint. It is a drop-in
+replacement for the `transcribe` step and writes the same file:
+
+```bash
+export KUKURU_WHISPER_URL=https://your-host/openai
+export KUKURU_WHISPER_KEY=your-token
+export KUKURU_WHISPER_MODEL=whisper/large-v3
+uv run python scripts/prepare_hf_dataset.py transcribe-api --concurrency 8
+```
+
+It requests `verbose_json` so `build --min-logprob` can filter on Whisper's
+per-segment confidence, and falls back to plain `json` on servers that reject
+it (those clips then pass the confidence filter rather than being dropped).
+Failed clips are retried with backoff and, because the step is resumable,
+re-running the command picks up whatever is still missing.
+
 Because the WAVs already land at 24 kHz in `dataset/audio/<speaker>/`,
 `format` skips its ffmpeg pass and only runs G2P.
 
