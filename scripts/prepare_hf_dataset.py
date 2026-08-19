@@ -425,6 +425,7 @@ def cmd_build(
     min_duration: float,
     max_duration: float,
     min_logprob: float,
+    min_chars_per_sec: float,
 ):
     """Merge transcripts, apply filters, write speakers.jsonl."""
     if not EXTRACT_FILE.exists():
@@ -454,6 +455,7 @@ def cmd_build(
         "too_few_words": 0,
         "empty_text": 0,
         "low_confidence": 0,
+        "text_too_sparse": 0,
     }
     kept = []
 
@@ -485,6 +487,14 @@ def cmd_build(
             continue
         if len(text.split()) < MIN_WORDS:
             reasons["too_few_words"] += 1
+            continue
+
+        # A transcript far shorter than its audio means Whisper truncated or
+        # dropped speech. Harmless for ASR, poison for TTS: the model would
+        # learn to stretch these phonemes across the whole clip. Real speech
+        # here sits near 13.5 chars/sec, so this only catches genuine misses.
+        if dur > 0 and len(text) / dur < min_chars_per_sec:
+            reasons["text_too_sparse"] += 1
             continue
 
         kept.append(
@@ -599,6 +609,12 @@ def main():
     p_build.add_argument("--min-duration", type=float, default=MIN_DURATION_S)
     p_build.add_argument("--max-duration", type=float, default=MAX_DURATION_S)
     p_build.add_argument(
+        "--min-chars-per-sec",
+        type=float,
+        default=6.0,
+        help="Drop clips whose transcript is too short for their duration",
+    )
+    p_build.add_argument(
         "--min-logprob",
         type=float,
         default=-1.0,
@@ -627,6 +643,7 @@ def main():
             args.min_duration,
             args.max_duration,
             args.min_logprob,
+            args.min_chars_per_sec,
         )
 
 
