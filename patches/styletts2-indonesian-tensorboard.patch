@@ -1,0 +1,82 @@
+diff --git a/kokoro_tb_utils.py b/kokoro_tb_utils.py
+index 2c0ec89..1475fe0 100644
+--- a/kokoro_tb_utils.py
++++ b/kokoro_tb_utils.py
+@@ -15,20 +15,29 @@ import torchaudio
+ 
+ logger = logging.getLogger(__name__)
+ 
+-# German phonetic test sentences — same set as scripts/test_inference.py
++# Indonesian phonetic test sentences — same set as scripts/test_inference.py
+ TEST_SENTENCES = [
+-    "Schön, dass du da bist. Die Bücher liegen auf dem großen Tisch.",
+-    "Ich mache mich auf den Weg nach Aachen, um auch nachts wach zu sein.",
+-    "Er aß die Maße in der Straße, aber das Maß war voll.",
+-    "Zwei weiße Zwerge zwängen sich zwischen zwei Zweige.",
+-    "Ein Pfau pflegt seine Federn an der Pfütze.",
+-    "Warum hast du das getan? Das ist ja unglaublich!",
+-    "Das kostet genau einhundertdreiundzwanzig Millionen Euro.",
++    # 1. ny (ɲ) and ng (ŋ)
++    "Nyonya itu menyanyi dengan nyaring sambil menggenggam bunga.",
++    # 2. c (ʧ) and j (ʤ) affricates
++    "Cuaca cerah, jadi Joko jajan cendol di Cirebon.",
++    # 3. Glottal stop (final k) and open vowel endings
++    "Kakak dan bapak tidak masak enak malam ini.",
++    # 4. e taling vs e pepet (ɛ vs ə)
++    "Enam ekor bebek berenang ke tepi telaga yang tenang.",
++    # 5. Trilled/tapped r
++    "Burung merpati terbang berputar-putar di udara segar.",
++    # 6. sy (ç) and kh (x)
++    "Masyarakat bersyukur setelah musyawarah akhir pekan.",
++    # 7. Prosody: questions and exclamations
++    "Mengapa kamu melakukan itu? Sungguh luar biasa!",
++    # 8. Numbers
++    "Harganya tepat seratus dua puluh tiga juta rupiah.",
+ ]
+ 
+ 
+ def prepare_test_tokens(text_cleaner):
+-    """Convert German test sentences to token ID lists via espeak G2P.
++    """Convert Indonesian test sentences to token ID lists via espeak G2P.
+ 
+     Returns a list of (display_text, token_ids) tuples. Sentences that
+     fail G2P or produce sequences longer than 510 tokens are skipped.
+@@ -36,9 +45,9 @@ def prepare_test_tokens(text_cleaner):
+     try:
+         from misaki import espeak
+ 
+-        g2p = espeak.EspeakG2P(language="de")
++        g2p = espeak.EspeakG2P(language="id")
+     except Exception as e:
+-        logger.warning(f"Could not load German G2P for TensorBoard inference: {e}")
++        logger.warning(f"Could not load Indonesian G2P for TensorBoard inference: {e}")
+         return []
+ 
+     result = []
+@@ -46,7 +55,6 @@ def prepare_test_tokens(text_cleaner):
+         try:
+             g2p_out = g2p(text)
+             ipa = g2p_out[0] if isinstance(g2p_out, tuple) else g2p_out
+-            ipa = ipa.replace("\u028f", "y")  # ʏ → y fixup
+             token_ids = text_cleaner(ipa)
+             if not token_ids or len(token_ids) > 510:
+                 logger.warning(
+@@ -196,7 +204,17 @@ def run_kokoro_inference(model, test_tokens, voicepack, device, text_cleaner):
+                 t_en = model.text_encoder(input_ids, input_lengths, text_mask)
+                 asr = t_en @ pred_aln_trg
+                 audio = model.decoder(asr, F0_pred, N_pred, ref_acoustic)
+-                results.append((text, audio.squeeze().cpu().numpy()))
++                wav = audio.squeeze().cpu().numpy()
++                # The decoder is free to exceed full scale, and TensorBoard's
++                # WAV encoder silently clips it ("audio amplitude out of range,
++                # auto clipped"), so previews sound worse than the model is.
++                # Report the peak instead of hiding it: ~1.x is normal, a large
++                # value means the style vectors have blown up (TROUBLESHOOTING:
++                # "voicepack norm collapses or explodes").
++                peak = float(abs(wav).max()) if wav.size else 0.0
++                if peak > 1.0:
++                    logger.info(f"  peak {peak:.3f} (clipped in preview): {text[:40]}")
++                results.append((text, wav))
+             except Exception as e:
+                 logger.warning(f'Inference failed for "{text[:40]}": {e}')
+ 
