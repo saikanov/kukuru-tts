@@ -146,12 +146,22 @@ def cmd_prepare():
     # ── Write train/val lists ────────────────────────────────────────────
     # Format: relative_wav_path|phoneme_sequence|speaker_id
     # Note: We use the wav path relative to the audio dir
+    # StyleTTS2's meldataset does `int(speaker_id)` on the third column, so the
+    # speaker name has to become a numeric id here or the dataloader raises
+    # ValueError on the first batch. Sorted, so the mapping is stable across runs.
+    speaker_ids = {
+        name: i for i, name in enumerate(sorted({e["speaker"] for e in entries}))
+    }
+    print("\nSpeaker ids:")
+    for name, sid in speaker_ids.items():
+        print(f"  {sid} = {name}")
+
     def write_list(path, entries_list):
         with open(path, "w") as f:
             for e in entries_list:
-                # StyleTTS2 expects: filename|transcript|speaker
+                # StyleTTS2 expects: filename|transcript|speaker_id
                 # We provide IPA phonemes as the transcript
-                f.write(f"{e['filename']}|{e['ipa']}|{e['speaker']}\n")
+                f.write(f"{e['filename']}|{e['ipa']}|{speaker_ids[e['speaker']]}\n")
 
     write_list(TRAIN_LIST, train_entries)
     write_list(VAL_LIST, val_entries)

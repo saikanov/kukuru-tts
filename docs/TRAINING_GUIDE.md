@@ -62,7 +62,11 @@ pip install Cython  # required to build monotonic_align
 
 Create file lists in StyleTTS2 format:
 
-`path/to/audio.wav|IPA phoneme string|speaker_name`
+`path/to/audio.wav|IPA phoneme string|speaker_id`
+
+The third column must be an **integer**, not a name — `meldataset.py` calls
+`int()` on it and dies on the first batch otherwise.
+`prepare_training.py prepare` assigns the ids and prints the mapping.
 
 Requirements:
 - WAV, mono, 24kHz, 16-bit
