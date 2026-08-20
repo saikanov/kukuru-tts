@@ -26,6 +26,10 @@ Training recipe for fine-tuning [Kokoro-82M](https://github.com/hexgrad/kokoro) 
 
 Start with `docs/TRAINING_GUIDE.md`.
 
+### I just want the commands, in order
+
+See `docs/RUNBOOK.md`.
+
 ### I am debugging training failures
 
 Go to `docs/TROUBLESHOOTING.md`.
