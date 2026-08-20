@@ -26,6 +26,7 @@ dataset/
 # ── Training data lists (derived from non-redistributable dataset) ──────────
 training/train_list.txt
 training/val_list.txt
+training/OOD_texts.txt
 
 # ── Training artifacts (large binary files) ─────────────────────────────────
 training/kokoro_base.pth
