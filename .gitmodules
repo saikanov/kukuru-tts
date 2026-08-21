@@ -1,7 +1,7 @@
 [submodule "StyleTTS2"]
 	path = StyleTTS2
-	url = https://github.com/semidark/StyleTTS2.git
-	branch = main
+	url = https://github.com/saikanov/StyleTTS2.git
+	branch = indonesian-fixes
 [submodule "kokoro"]
 	path = kokoro
 	url = https://github.com/semidark/kokoro.git
